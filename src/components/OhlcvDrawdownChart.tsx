@@ -189,8 +189,10 @@ export function OhlcvDrawdownChart({
               </div>
               <div className="mini-stat">
                 <span className="mini-label">Bar High / Low</span>
-                <span className="mini-val mono">
-                  {formatTokenPrice(volatility.highPriceUsd)} / {formatTokenPrice(volatility.lowPriceUsd)}
+                <span className="mini-val mini-val-sm mono">
+                  {formatTokenPrice(volatility.highPriceUsd)}
+                  <br />
+                  <span className="muted">{formatTokenPrice(volatility.lowPriceUsd)}</span>
                 </span>
               </div>
               <div className="mini-stat">

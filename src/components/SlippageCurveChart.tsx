@@ -175,16 +175,18 @@ export function SlippageCurveChart({
                   className={isSelected ? 'row-active' : undefined}
                   onClick={() => onSelectTradeSize(pt.tradeSizeUsd)}
                 >
-                  <td className="mono">{formatUsdCompact(pt.tradeSizeUsd)}</td>
+                  <td className="mono">
+                    {pt.tradeSizeUsd >= 1000 ? `$${pt.tradeSizeUsd / 1000}K` : `$${pt.tradeSizeUsd}`}
+                  </td>
                   <td className="mono">{formatPct(pt.priceImpactPct)}</td>
                   <td className={`mono ${pt.withinBudget ? 'text-pass' : 'text-block'}`}>
                     {formatBps(pt.entrySlippageBps)}
                   </td>
                   <td className="mono">
-                    {formatUsdExact(pt.roundTripTotalUsd)}{' '}
+                    {formatUsdCompact(pt.roundTripTotalUsd)}{' '}
                     <span className="muted">({formatPct(pt.roundTripTotalPct, 1)})</span>
                   </td>
-                  <td className="mono">{formatPct(pt.breakEvenMovePct, 2, true)}</td>
+                  <td className="mono">{formatPct(pt.breakEvenMovePct, 1, true)}</td>
                   <td className="mono">{pt.liquidityToTradeRatio.toFixed(1)}x</td>
                 </tr>
               );

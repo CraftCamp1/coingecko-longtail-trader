@@ -14,7 +14,8 @@ export function formatUsdExact(value: number): string {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
-    maximumFractionDigits: value >= 100 ? 2 : 3,
+    minimumFractionDigits: value >= 1 ? 2 : 3,
+    maximumFractionDigits: value >= 1 ? 2 : 3,
   }).format(value);
 }
 

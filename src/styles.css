@@ -251,6 +251,7 @@ a:focus-visible {
   max-height: calc(100vh - 96px);
   position: sticky;
   top: 72px;
+  align-self: start;
   min-width: 0;
 }
 
@@ -679,7 +680,7 @@ a:focus-visible {
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .panel-title {
@@ -887,12 +888,12 @@ a:focus-visible {
 .ladder-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .ladder-table th {
   text-align: left;
-  padding: 6px 8px;
+  padding: 5px 6px;
   background: var(--bg);
   color: var(--ink-faint);
   font-weight: 600;
@@ -901,7 +902,7 @@ a:focus-visible {
 }
 
 .ladder-table td {
-  padding: 5px 8px;
+  padding: 4px 6px;
   border-bottom: 1px solid rgba(34, 46, 63, 0.65);
   white-space: nowrap;
 }
@@ -951,6 +952,12 @@ a:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mini-val-sm {
+  font-size: 11px;
+  line-height: 1.25;
+  white-space: normal;
 }
 
 /* Risk Gate */
@@ -1101,11 +1108,13 @@ a:focus-visible {
 
 /* Round-Trip & Microstructure */
 .badge-neutral {
-  font-size: 12px;
+  font-size: 11.5px;
   padding: 3px 8px;
   border-radius: 4px;
   background: var(--surface-2);
   border: 1px solid var(--border-strong);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .cost-bar {
