@@ -29,6 +29,26 @@ interface CacheEntry<T> {
 
 const memoryCache = new Map<string, CacheEntry<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
+const PUBLIC_MIN_GAP_MS = 1_100;
+let publicQueueTail: Promise<void> = Promise.resolve();
+let lastPublicDispatchMs = 0;
+
+function pacePublicRequest(tier: ApiSettings['tier'], hasCustomFetch: boolean): Promise<void> {
+  if (tier !== 'public' || hasCustomFetch) return Promise.resolve();
+  const prev = publicQueueTail;
+  let release!: () => void;
+  publicQueueTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return prev.then(async () => {
+    const elapsed = Date.now() - lastPublicDispatchMs;
+    if (elapsed < PUBLIC_MIN_GAP_MS) {
+      await new Promise((r) => setTimeout(r, PUBLIC_MIN_GAP_MS - elapsed));
+    }
+    lastPublicDispatchMs = Date.now();
+    release();
+  });
+}
 
 export class RateLimitError extends Error {
   readonly retryAfterSeconds: number;
@@ -184,6 +204,7 @@ export async function fetchCoinGeckoJson<T>(
 
   const fetchFn = options.fetchImpl ?? fetch;
   const task = (async () => {
+    await pacePublicRequest(settings.tier, options.fetchImpl !== undefined);
     const response = await fetchFn(url, { headers });
     if (response.status === 429) {
       const retryHeader = Number(response.headers.get('retry-after'));
