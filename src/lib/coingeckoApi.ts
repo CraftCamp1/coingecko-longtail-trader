@@ -29,7 +29,7 @@ interface CacheEntry<T> {
 
 const memoryCache = new Map<string, CacheEntry<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
-const PUBLIC_MIN_GAP_MS = 1_100;
+const PUBLIC_MIN_GAP_MS = 1_500;
 let publicQueueTail: Promise<void> = Promise.resolve();
 let lastPublicDispatchMs = 0;
 
