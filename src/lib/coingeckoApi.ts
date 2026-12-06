@@ -29,24 +29,66 @@ interface CacheEntry<T> {
 
 const memoryCache = new Map<string, CacheEntry<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
-const PUBLIC_MIN_GAP_MS = 2_300;
+const PUBLIC_MIN_GAP_MS = 9_500;
 let publicQueueTail: Promise<void> = Promise.resolve();
-let lastPublicDispatchMs = 0;
+let lastPublicCompleteMs = 0;
 
-function pacePublicRequest(tier: ApiSettings['tier'], hasCustomFetch: boolean): Promise<void> {
-  if (tier !== 'public' || hasCustomFetch) return Promise.resolve();
+function createAbortError(): Error {
+  const err = new Error('Request aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function runPacedPublic<T>(
+  tier: ApiSettings['tier'],
+  hasCustomFetch: boolean,
+  signal: AbortSignal | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (tier !== 'public' || hasCustomFetch) {
+    if (signal?.aborted) return Promise.reject(createAbortError());
+    return fn();
+  }
+  if (signal?.aborted) return Promise.reject(createAbortError());
+
   const prev = publicQueueTail;
   let release!: () => void;
   publicQueueTail = new Promise<void>((resolve) => {
     release = resolve;
   });
+
   return prev.then(async () => {
-    const elapsed = Date.now() - lastPublicDispatchMs;
-    if (elapsed < PUBLIC_MIN_GAP_MS) {
-      await new Promise((r) => setTimeout(r, PUBLIC_MIN_GAP_MS - elapsed));
+    try {
+      if (signal?.aborted) throw createAbortError();
+      const elapsed = Date.now() - lastPublicCompleteMs;
+      if (lastPublicCompleteMs > 0 && elapsed < PUBLIC_MIN_GAP_MS) {
+        await waitWithAbort(PUBLIC_MIN_GAP_MS - elapsed, signal);
+      }
+      if (signal?.aborted) throw createAbortError();
+      try {
+        return await fn();
+      } finally {
+        lastPublicCompleteMs = Date.now();
+      }
+    } finally {
+      release();
     }
-    lastPublicDispatchMs = Date.now();
-    release();
   });
 }
 
@@ -187,7 +229,7 @@ function writeCache<T>(key: string, data: T): void {
 export async function fetchCoinGeckoJson<T>(
   path: string,
   settings: ApiSettings,
-  options: { bypassCache?: boolean; fetchImpl?: typeof fetch } = {},
+  options: { bypassCache?: boolean; fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
 ): Promise<T> {
   const { url, headers } = buildEndpointRequest(path, settings);
   const cacheKey = `${settings.tier}:${path}`;
@@ -197,33 +239,54 @@ export async function fetchCoinGeckoJson<T>(
     if (cached !== null) return cached;
   }
 
-  const existing = inflight.get(cacheKey);
-  if (existing && !options.bypassCache) {
-    return existing as Promise<T>;
+  if (!options.signal && !options.bypassCache) {
+    const existing = inflight.get(cacheKey);
+    if (existing) return existing as Promise<T>;
   }
 
   const fetchFn = options.fetchImpl ?? fetch;
-  const task = (async () => {
-    await pacePublicRequest(settings.tier, options.fetchImpl !== undefined);
-    const response = await fetchFn(url, { headers });
-    if (response.status === 429) {
-      const retryHeader = Number(response.headers.get('retry-after'));
-      const retrySec = Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : 20;
-      throw new RateLimitError(retrySec);
-    }
-    if (!response.ok) {
-      throw new Error(`CoinGecko API error (HTTP ${response.status})`);
-    }
-    const json = (await response.json()) as T;
-    writeCache(cacheKey, json);
-    return json;
-  })();
+  const task = runPacedPublic(
+    settings.tier,
+    options.fetchImpl !== undefined,
+    options.signal,
+    async () => {
+      if (!options.bypassCache) {
+        const cachedAfterWait = readCache<T>(cacheKey);
+        if (cachedAfterWait !== null) return cachedAfterWait;
+      }
+      let response: Response;
+      try {
+        response = await fetchFn(url, { headers, signal: options.signal });
+      } catch (err) {
+        if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw err;
+        }
+        // GeckoTerminal Cloudflare 429 responses omit CORS headers in browsers, surfacing as TypeError
+        throw new RateLimitError(20);
+      }
+      if (response.status === 429) {
+        const retryHeader = Number(response.headers.get('retry-after'));
+        const retrySec = Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : 20;
+        throw new RateLimitError(retrySec);
+      }
+      if (!response.ok) {
+        throw new Error(`CoinGecko API error (HTTP ${response.status})`);
+      }
+      const json = (await response.json()) as T;
+      writeCache(cacheKey, json);
+      return json;
+    },
+  );
 
-  inflight.set(cacheKey, task);
+  if (!options.signal) {
+    inflight.set(cacheKey, task);
+  }
   try {
     return await task;
   } finally {
-    inflight.delete(cacheKey);
+    if (!options.signal) {
+      inflight.delete(cacheKey);
+    }
   }
 }
 
@@ -234,11 +297,12 @@ export function looksLikeSolanaAddress(input: string): boolean {
 export async function fetchTrendingSolanaPools(
   settings: ApiSettings,
   bypassCache = false,
+  signal?: AbortSignal,
 ): Promise<PoolRecord[]> {
   const payload = await fetchCoinGeckoJson<GeckoPoolListPayload>(
     '/networks/solana/trending_pools?include=base_token,quote_token,dex&page=1',
     settings,
-    { bypassCache },
+    { bypassCache, signal },
   );
   return normalizePoolsPayload(payload);
 }
@@ -246,11 +310,12 @@ export async function fetchTrendingSolanaPools(
 export async function fetchNewSolanaPools(
   settings: ApiSettings,
   bypassCache = false,
+  signal?: AbortSignal,
 ): Promise<PoolRecord[]> {
   const payload = await fetchCoinGeckoJson<GeckoPoolListPayload>(
     '/networks/solana/new_pools?include=base_token,quote_token,dex&page=1',
     settings,
-    { bypassCache },
+    { bypassCache, signal },
   );
   return normalizePoolsPayload(payload);
 }
@@ -259,6 +324,7 @@ export async function searchSolanaPools(
   query: string,
   settings: ApiSettings,
   bypassCache = false,
+  signal?: AbortSignal,
 ): Promise<PoolRecord[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
@@ -268,19 +334,21 @@ export async function searchSolanaPools(
       const payload = await fetchCoinGeckoJson<GeckoPoolListPayload>(
         `/networks/solana/tokens/${encodeURIComponent(trimmed)}/pools?include=base_token,quote_token,dex&page=1`,
         settings,
-        { bypassCache },
+        { bypassCache, signal },
       );
       const pools = normalizePoolsPayload(payload);
       if (pools.length > 0) return pools;
     } catch (err) {
-      if (err instanceof RateLimitError) throw err;
+      if (err instanceof RateLimitError || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
     }
   }
 
   const payload = await fetchCoinGeckoJson<GeckoPoolListPayload>(
     `/search/pools?query=${encodeURIComponent(trimmed)}&network=solana&include=base_token,quote_token,dex`,
     settings,
-    { bypassCache },
+    { bypassCache, signal },
   );
   return normalizePoolsPayload(payload);
 }
@@ -301,11 +369,12 @@ export async function fetchPoolOhlcv(
   timeframe: OhlcvTimeframe,
   settings: ApiSettings,
   bypassCache = false,
+  signal?: AbortSignal,
 ): Promise<OhlcvCandle[]> {
   const payload = await fetchCoinGeckoJson<GeckoOhlcvPayload>(
     buildOhlcvPath(poolAddress, timeframe),
     settings,
-    { bypassCache },
+    { bypassCache, signal },
   );
   return normalizeOhlcvList(payload.data?.attributes?.ohlcv_list);
 }
@@ -314,11 +383,12 @@ export async function fetchTokenInfoAudit(
   mintAddress: string,
   settings: ApiSettings,
   bypassCache = false,
+  signal?: AbortSignal,
 ): Promise<TokenInfoAudit | null> {
   const payload = await fetchCoinGeckoJson<GeckoTokenInfoPayload>(
     `/networks/solana/tokens/${encodeURIComponent(mintAddress)}/info`,
     settings,
-    { bypassCache },
+    { bypassCache, signal },
   );
   return normalizeTokenInfoPayload(payload);
 }

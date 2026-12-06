@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ApiSettings,
   OhlcvCandle,
@@ -81,6 +81,7 @@ export function App() {
   const [auditLoading, setAuditLoading] = useState(false);
 
   const [copyToast, setCopyToast] = useState<string | null>(null);
+  const feedAbortRef = useRef<AbortController | null>(null);
 
   const selectedPool = useMemo(() => {
     if (pools.length === 0) return null;
@@ -93,17 +94,22 @@ export function App() {
 
   const loadFeed = useCallback(
     async (tab: FeedTab, queryText = '', bypassCache = false) => {
+      feedAbortRef.current?.abort();
+      const controller = new AbortController();
+      feedAbortRef.current = controller;
+
       setPoolsLoading(true);
       setPoolsError(null);
       try {
         let result: PoolRecord[] = [];
         if (tab === 'trending') {
-          result = await fetchTrendingSolanaPools(settings, bypassCache);
+          result = await fetchTrendingSolanaPools(settings, bypassCache, controller.signal);
         } else if (tab === 'new') {
-          result = await fetchNewSolanaPools(settings, bypassCache);
+          result = await fetchNewSolanaPools(settings, bypassCache, controller.signal);
         } else {
-          result = await searchSolanaPools(queryText, settings, bypassCache);
+          result = await searchSolanaPools(queryText, settings, bypassCache, controller.signal);
         }
+        if (controller.signal.aborted) return;
         setPools(result);
         if (result.length > 0) {
           setSelectedPoolAddress(result[0].poolAddress);
@@ -113,13 +119,18 @@ export function App() {
           setSelectedPoolAddress(null);
         }
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return;
+        }
         if (err instanceof RateLimitError) {
           setPoolsError(err.message);
         } else {
           setPoolsError(err instanceof Error ? err.message : 'Failed to load Solana pools');
         }
       } finally {
-        setPoolsLoading(false);
+        if (!controller.signal.aborted) {
+          setPoolsLoading(false);
+        }
       }
     },
     [settings],
@@ -142,26 +153,27 @@ export function App() {
       setCandles([]);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setOhlcvLoading(true);
     setOhlcvError(null);
 
-    fetchPoolOhlcv(selectedPool.poolAddress, timeframe, settings)
+    fetchPoolOhlcv(selectedPool.poolAddress, timeframe, settings, false, controller.signal)
       .then((list) => {
-        if (!cancelled) setCandles(list);
+        if (!controller.signal.aborted) setCandles(list);
       })
       .catch((err) => {
-        if (!cancelled) {
-          setCandles([]);
-          setOhlcvError(err instanceof Error ? err.message : 'Unable to load OHLCV candles');
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return;
         }
+        setCandles([]);
+        setOhlcvError(err instanceof Error ? err.message : 'Unable to load OHLCV candles');
       })
       .finally(() => {
-        if (!cancelled) setOhlcvLoading(false);
+        if (!controller.signal.aborted) setOhlcvLoading(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [selectedPool, timeframe, settings]);
 
@@ -172,7 +184,7 @@ export function App() {
       setTokenInfo(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setAuditLoading(true);
     setMintAudit(null);
     setTokenInfo(null);
@@ -180,19 +192,19 @@ export function App() {
     const mint = selectedPool.baseMint;
     Promise.allSettled([
       fetchSolanaMintAudit(mint, settings.solanaRpcUrl),
-      fetchTokenInfoAudit(mint, settings),
+      fetchTokenInfoAudit(mint, settings, false, controller.signal),
     ])
       .then(([rpcRes, infoRes]) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         if (rpcRes.status === 'fulfilled') setMintAudit(rpcRes.value);
         if (infoRes.status === 'fulfilled') setTokenInfo(infoRes.value);
       })
       .finally(() => {
-        if (!cancelled) setAuditLoading(false);
+        if (!controller.signal.aborted) setAuditLoading(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [selectedPool, settings]);
 

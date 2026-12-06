@@ -74,6 +74,25 @@ describe('coingeckoApi & normalize', () => {
     await expect(
       fetchCoinGeckoJson('/test/429', PUBLIC_SETTINGS, { fetchImpl: rateLimitFetch }),
     ).rejects.toThrow(RateLimitError);
+
+    const cors429Fetch = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    }) as unknown as typeof fetch;
+
+    await expect(
+      fetchCoinGeckoJson('/test/cors-429', PUBLIC_SETTINGS, { fetchImpl: cors429Fetch }),
+    ).rejects.toThrow(RateLimitError);
+
+    const ac = new AbortController();
+    ac.abort();
+    const neverFetch = vi.fn() as unknown as typeof fetch;
+    await expect(
+      fetchCoinGeckoJson('/test/aborted', PUBLIC_SETTINGS, {
+        fetchImpl: neverFetch,
+        signal: ac.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(neverFetch).not.toHaveBeenCalled();
   });
 
   it('normalizes JSON:API pool list and token info payloads', () => {
